@@ -376,15 +376,17 @@ class Importer:
     def apply_status(self, claim: Claim, row: Row, made: datetime | None, is_new: bool) -> None:
         number = claim.claim_number
         status = self.read(row, "status", parsing.status, claim)
+        reason = f"First received in {self.file}"
 
         if status == Status.PAID:
             # The file saying so is not money. check_statuses() decides once payments are in.
             self.said_paid[claim.id] = (self.file, self.row)
             status = Status.IN_REVIEW if is_new else None
+            reason = f"{self.file} says Paid, but only money received makes a claim Paid"
         if is_new:
             record_status(
                 self.db, claim, status or Status.NEW, source="file",
-                reason=f"First received in {self.file}",
+                reason=reason,
             )  # fmt: skip
             return
         if status is None or status == claim.status:

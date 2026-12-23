@@ -46,7 +46,7 @@ export default function Today() {
         <section>
           <h2>{plural(counts.expired, 'claim')} past the appeal deadline</h2>
           <p className="muted">
-            No appeal is on record. Check the dates against the denial letter first: some of them don't add up.
+            No appeal is on record. Check the dates against the denial letter first.
             If the date is right, close the claim as a final denial.
           </p>
           <ClaimList key={whose} filters={{ view: 'expired', whose }} empty={null} />

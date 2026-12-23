@@ -43,9 +43,9 @@ export default function Dashboard() {
         In all: {money(data.all_time_cents)}.
       </p>
       <p className="muted">
-        {money(data.still_owed_cents)} is still owed on open claims that can be won.
+        {money(data.still_owed_cents)} is still owed on open claims.
         {data.past_deadline_cents > 0 &&
-          ` Another ${money(data.past_deadline_cents)} is on claims past the appeal deadline.`}
+          ` Another ${money(data.past_deadline_cents)} is on claims past the appeal deadline with no appeal filed.`}
       </p>
       {data.unmatched_count > 0 && (
         <p className="notice">

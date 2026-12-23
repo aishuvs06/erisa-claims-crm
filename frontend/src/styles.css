@@ -144,11 +144,15 @@ details > .field { margin-top: 0.85rem; }
 .lead { font-size: 1.25rem; margin-top: 0.75rem; }
 .chart { font-size: 0.8125rem; }
 .chart text { fill: var(--soft); }
-.halves { display: grid; grid-template-columns: 1fr 1fr; gap: 3rem; }
+.halves { display: grid; grid-template-columns: 1fr 1fr; gap: 3rem; align-items: start; }
 .breakdown .bar { display: block; height: 8px; background: var(--money); border-radius: 0 4px 4px 0; margin-top: 0.3rem; }
 
 @media (max-width: 860px) {
   main { padding-inline: 1rem; }
+  .top { padding-inline: 1rem; }
+  .top nav { order: 1; flex: 1 0 100%; margin-inline: -0.5rem; }
+  .top nav a { padding-inline: 0.5rem; }
+  .who { margin-left: auto; }
   .columns, .halves { grid-template-columns: minmax(0, 1fr); }
   .filters { grid-template-columns: 1fr; }
   .history li { grid-template-columns: 1fr; gap: 0.15rem; }
