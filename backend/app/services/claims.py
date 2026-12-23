@@ -57,13 +57,13 @@ def record_status(
     source: str,
     reason: str | None = None,
     user: User | None = None,
+    first: bool = False,
 ) -> None:
     """The only place a status is written, so every change leaves a history entry."""
-    previous = db.scalar(select(StatusChange.id).where(StatusChange.claim_id == claim.id).limit(1))
     db.add(
         StatusChange(
             claim_id=claim.id,
-            from_status=claim.status if previous else None,
+            from_status=None if first else claim.status,
             to_status=status,
             reason=reason,
             source=source,
@@ -71,7 +71,6 @@ def record_status(
         )
     )
     claim.status = status
-    db.flush()
 
 
 def settle_status_with_money(db: Session, claim: Claim, paid_cents: int) -> None:

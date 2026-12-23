@@ -66,6 +66,10 @@ class Importer:
         self.payers = {p.key: p for p in db.scalars(select(Payer))}
         self.claims: dict[tuple[str, str], Claim] = {}
         self.loaded_hospitals: set[str] = set()
+        # What we already have for those hospitals, so rows need no query of their own.
+        self.version_hashes: set[tuple[int, str]] = set()
+        self.payments: dict[str, Payment] = {}  # by dedupe_key
+        self.activity_hashes: set[str] = set()
         self.touched: set[int] = set()  # claims whose status must be checked against money
         self.said_paid: dict[int, tuple[str, int | None]] = {}  # claim id -> file, row
 
@@ -128,11 +132,23 @@ class Importer:
     # --- lookups -------------------------------------------------------------------
 
     def load_claims_of(self, hospital_ids: set[str | None]) -> None:
-        """Load the claims of the hospitals in this file, not the whole table."""
+        """Load what we have for the hospitals in this file, not whole tables."""
         wanted = {h for h in hospital_ids if h} - self.loaded_hospitals
         if wanted:
             for claim in self.db.scalars(select(Claim).where(Claim.hospital_id.in_(wanted))):
                 self.claims[(claim.hospital_id, claim.claim_number)] = claim
+            versions = (
+                select(ClaimVersion.claim_id, ClaimVersion.content_hash)
+                .join(Claim, ClaimVersion.claim_id == Claim.id)
+                .where(Claim.hospital_id.in_(wanted))
+            )
+            self.version_hashes |= {(row[0], row[1]) for row in self.db.execute(versions)}
+            for payment in self.db.scalars(select(Payment).where(Payment.hospital_id.in_(wanted))):
+                self.payments[payment.dedupe_key] = payment
+            hashes = select(Activity.source_hash).where(
+                Activity.hospital_id.in_(wanted), Activity.source_hash.is_not(None)
+            )
+            self.activity_hashes |= set(self.db.scalars(hashes))
             self.loaded_hospitals |= wanted
 
     def hospital(self, hospital_id: str) -> Hospital:
@@ -221,17 +237,22 @@ class Importer:
                 made = None
             versions.setdefault(ids, []).append((made, self.row, row))
 
+        # Create the new claims together, so their ids come from one flush.
+        new = versions.keys() - self.claims.keys()
+        for ids, found in versions.items():
+            if ids in new:
+                self.row = found[0][1]
+                self.hospital(ids[0])
+                claim = Claim(hospital_id=ids[0], claim_number=ids[1], status=Status.NEW)
+                self.db.add(claim)
+                self.claims[ids] = claim
+        self.db.flush()
+
         for (hospital_id, number), found in versions.items():
             found.sort(key=lambda v: (v[0] or datetime.min, v[1]))
             made, self.row, row = found[-1]
-            self.hospital(hospital_id)
-            claim = self.claims.get((hospital_id, number))
-            is_new = claim is None
-            if is_new:
-                claim = Claim(hospital_id=hospital_id, claim_number=number, status=Status.NEW)
-                self.db.add(claim)
-                self.claims[(hospital_id, number)] = claim
-                self.db.flush()
+            claim = self.claims[(hospital_id, number)]
+            is_new = (hospital_id, number) in new
             if len(found) > 1:
                 self.issue(
                     "info", "several_versions",
@@ -261,13 +282,9 @@ class Importer:
         """Store what the hospital sent. False when we already had this exact version."""
         cleaned = {k: parsing.text(v) for k, v in row.items() if k not in ("claim_number",)}
         content_hash = _digest(sorted(cleaned.items(), key=lambda item: item[0]))
-        exists = self.db.scalar(
-            select(ClaimVersion.id).where(
-                ClaimVersion.claim_id == claim.id, ClaimVersion.content_hash == content_hash
-            )
-        )
-        if exists:
+        if (claim.id, content_hash) in self.version_hashes:
             return False
+        self.version_hashes.add((claim.id, content_hash))
         self.db.add(
             ClaimVersion(
                 claim_id=claim.id,
@@ -277,7 +294,6 @@ class Importer:
                 raw=row,
             )
         )
-        self.db.flush()
         return True
 
     def apply_version(self, claim: Claim, row: Row, made: datetime | None, is_new: bool) -> None:
@@ -386,7 +402,7 @@ class Importer:
         if is_new:
             record_status(
                 self.db, claim, status or Status.NEW, source="file",
-                reason=reason,
+                reason=reason, first=True,
             )  # fmt: skip
             return
         if status is None or status == claim.status:
@@ -436,7 +452,7 @@ class Importer:
             # A payment is one reference on one claim. Two equal amounts with different
             # references are two payments; one reference sent twice is one payment.
             key = f"{hospital_id}|{number}|{reference or f'none:{paid_on}:{amount}'}"
-            known = self.db.scalar(select(Payment).where(Payment.dedupe_key == key))
+            known = self.payments.get(key)
             if known:
                 self.counts["duplicates"] += 1
                 if (known.amount_cents, known.payment_date) != (amount, paid_on):
@@ -454,14 +470,12 @@ class Importer:
                 continue
 
             self.hospital(hospital_id)
-            self.db.add(
-                Payment(
-                    hospital_id=hospital_id, claim_number=number, payment_date=paid_on,
-                    amount_cents=amount, reference=reference, dedupe_key=key,
-                    batch_id=self.batch.id,
-                )
+            self.payments[key] = Payment(
+                hospital_id=hospital_id, claim_number=number, payment_date=paid_on,
+                amount_cents=amount, reference=reference, dedupe_key=key,
+                batch_id=self.batch.id,
             )  # fmt: skip
-            self.db.flush()
+            self.db.add(self.payments[key])
             self.counts["added"] += 1
             if not reference:
                 self.issue("review", "no_reference",
@@ -514,7 +528,7 @@ class Importer:
             author = parsing.text(row["author"]) or "Unknown"
 
             source_hash = _digest(hospital_id, number, happened, kind, author, note)
-            if self.db.scalar(select(Activity.id).where(Activity.source_hash == source_hash)):
+            if source_hash in self.activity_hashes:
                 self.counts["duplicates"] += 1
                 continue
             self.hospital(hospital_id)
@@ -525,7 +539,7 @@ class Importer:
                     source_hash=source_hash, batch_id=self.batch.id,
                 )
             )  # fmt: skip
-            self.db.flush()
+            self.activity_hashes.add(source_hash)
             self.counts["added"] += 1
             starts = note.lower()
             if (kind == "Call" and starts.startswith("emailed")) or (
